@@ -4,3 +4,9 @@
 .vscode/launch.json
 .vscode/ipch
 .Driver_fatigue_project\.metadata
+
+# Build output
+Debug/
+
+# Local IDE preferences
+.settings/stm32cubeide.project.prefs
