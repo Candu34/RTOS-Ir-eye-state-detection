@@ -10,3 +10,5 @@ Debug/
 
 # Local IDE preferences
 .settings/stm32cubeide.project.prefs
+
+Driver_fatigue_project/.metadata/
