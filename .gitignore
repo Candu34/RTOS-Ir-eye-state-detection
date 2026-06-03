@@ -12,3 +12,23 @@ Debug/
 .settings/stm32cubeide.project.prefs
 
 Driver_fatigue_project/.metadata/
+
+**/.metadata/
+
+# ===== Build output =====
+**/Debug/
+**/Release/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+
+# ===== CubeIDE / Eclipse per-user files =====
+*.launch
+
+# ===== OS junk =====
+.DS_Store
+Thumbs.db
