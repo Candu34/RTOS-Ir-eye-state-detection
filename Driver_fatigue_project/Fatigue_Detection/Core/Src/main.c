@@ -83,6 +83,9 @@ const osMessageQueueAttr_t CommunicationQueue_attributes = {
  static OV7725_Config_t cam_cfg;
  static OV7725_Status_t cam_status = OV7725_ERR_PARAM;
 
+ /* Completed frames travel from the DCMI ISR to imageProcessing as pointers. */
+ static osMessageQueueId_t frameQueueHandle;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -103,6 +106,16 @@ void StartReactionTask(void *argument);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+static void Camera_FrameReady(uint8_t *frame, uint32_t bytes)
+{
+  (void)bytes;
+
+  if (osMessageQueuePut(frameQueueHandle, &frame, 0U, 0U) != osOK)
+  {
+    OV7725_ReleaseFrame(frame);
+  }
+}
 
 static uint8_t Button_RisingEdge_PC13(void)
 {
@@ -179,8 +192,6 @@ int main(void)
   hdma_dcmi.Init.FIFOMode      = DMA_FIFOMODE_DISABLE;
   hdma_dcmi.Init.MemBurst      = DMA_MBURST_SINGLE;
   hdma_dcmi.Init.PeriphBurst   = DMA_PBURST_SINGLE;
-  /* Override CubeMX: OV sensors drive VSYNC active-high. */
-  /* Re-init DCMI so the polarity fields actually reach the hardware. */
   if (HAL_DCMI_Init(&hdcmi) != HAL_OK) { Error_Handler(); }
   if (HAL_DMA_Init(&hdma_dcmi) != HAL_OK) { Error_Handler(); }
   __HAL_LINKDMA(&hdcmi, DMA_Handle, hdma_dcmi);
@@ -233,7 +244,9 @@ int main(void)
   CommunicationQueueHandle = osMessageQueueNew (8, sizeof(uint8_t), &CommunicationQueue_attributes);
 
   /* USER CODE BEGIN RTOS_QUEUES */
-  /* add queues, ... */
+  /* Must exist before the first frame can be posted, so it is created here
+     rather than in USER CODE BEGIN 2 - capture is started from the task. */
+  frameQueueHandle = osMessageQueueNew(OV7725_BUFFER_COUNT, sizeof(uint8_t *), NULL);
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
@@ -587,23 +600,33 @@ void StartImageProcessing(void *argument)
 
   uint8_t alertId = 0x01;
   uint8_t *frame;
+
+  /* Started here, not in main(), so the scheduler and the queue are both up
+     before the first frame interrupt can arrive. */
+  if (cam_status == OV7725_OK)
+  {
+    if (OV7725_StartContinuous(Camera_FrameReady) != OV7725_OK)
+    {
+      cam_status = OV7725_ERR_DCMI;
+    }
+  }
+
   /* Infinite loop */
   for(;;)
   {
-    if (cam_status == OV7725_OK)
+    /* Bounded wait rather than osWaitForever: the button must still be polled
+       if the camera ever stops delivering. Same cadence as the old osDelay(30). */
+    if (osMessageQueueGet(frameQueueHandle, &frame, NULL, 30U) == osOK)
     {
-      if (OV7725_CaptureSnapshot(&frame, 200) == OV7725_OK)
-      {
-        ST7735_DrawImageFitted(frame,
-                               OV7725_GetWidth(), OV7725_GetHeight(),
-                               false);  
-      }
+      ST7735_DrawImageFitted(frame,
+                             OV7725_GetWidth(), OV7725_GetHeight(),
+                             false);
+      OV7725_ReleaseFrame(frame);
     }
 
     if (Button_RisingEdge_PC13()) {
       osMessageQueuePut(CommunicationQueueHandle, &alertId, 0, 0);
     }
-    osDelay(30);
   }
   /* USER CODE END StartImageProcessing */
 }
