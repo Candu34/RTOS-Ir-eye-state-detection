@@ -1,118 +1,51 @@
-#ifndef __ST7735_H__
-#define __ST7735_H__
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : ST7735.h
+  * @brief          : ST7735 LCD driver (SPI, HAL) - public interface
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+#ifndef ST7735_H
+#define ST7735_H
 
-#include "fonts.h"
-#include "stm32h7xx_hal.h"  // Changed from stm32f4xx to stm32h7xx
-#include <stdbool.h>
+#include "main.h"
+#include <stdint.h>
 
-extern SPI_HandleTypeDef hspi4;  // Changed from hspi1 to hspi4
-#define ST7735_SPI_PORT hspi4
+/* LCD control pins -----------------------------------------------------------*/
+#define LCD_CS_GPIO_Port   GPIOE
+#define LCD_CS_Pin         GPIO_PIN_11
 
-/****** PIN DEFINES - Updated for STM32H750VBT6 ******/
-#define CS_PORT  GPIOE
-#define CS_PIN   GPIO_PIN_11    // PE11 - LCD_CS
+#define LCD_DC_GPIO_Port   GPIOE
+#define LCD_DC_Pin         GPIO_PIN_13
 
-#define DC_PORT  GPIOC
-#define DC_PIN   GPIO_PIN_13    // PC13 - LCD_WR_RS (Data/Command)
+#define LCD_BL_GPIO_Port   GPIOE
+#define LCD_BL_Pin         GPIO_PIN_10
 
-#define RST_PORT GPIOD
-#define RST_PIN  GPIO_PIN_1     // PD1 - Reset (you can change to PD2 if preferred)
+#define LCD_CS_LOW()       HAL_GPIO_WritePin(LCD_CS_GPIO_Port, LCD_CS_Pin, GPIO_PIN_RESET)
+#define LCD_CS_HIGH()      HAL_GPIO_WritePin(LCD_CS_GPIO_Port, LCD_CS_Pin, GPIO_PIN_SET)
 
-// Optional: Backlight and Power control
-#define LCD_LED_PORT GPIOE
-#define LCD_LED_PIN  GPIO_PIN_10  // PE10 - LCD_LED
+#define LCD_DC_CMD()       HAL_GPIO_WritePin(LCD_DC_GPIO_Port, LCD_DC_Pin, GPIO_PIN_RESET)
+#define LCD_DC_DATA()      HAL_GPIO_WritePin(LCD_DC_GPIO_Port, LCD_DC_Pin, GPIO_PIN_SET)
 
-#define LCD_PWR_PORT GPIOE
-#define LCD_PWR_PIN  GPIO_PIN_1   // PE1 - LCD_PWR
+#define LCD_BL_ON()        HAL_GPIO_WritePin(LCD_BL_GPIO_Port, LCD_BL_Pin, GPIO_PIN_RESET)
+#define LCD_BL_OFF()       HAL_GPIO_WritePin(LCD_BL_GPIO_Port, LCD_BL_Pin, GPIO_PIN_SET)
 
-/****** TFT DEFINES ******/
-//#define ST7735_IS_160X80 1
-//#define ST7735_IS_128X128 1
-#define ST7735_IS_160X128 1
-#define ST7735_WIDTH  128
-#define ST7735_HEIGHT 160
+#define ST7735_WIDTH   160
+#define ST7735_HEIGHT   80
+#define ST7735_XSTART    1
+#define ST7735_YSTART   26
 
-#define DELAY 0x80
+#define COLOR_BLACK     0x0000
+#define COLOR_WHITE     0xFFFF
+#define COLOR_RED       0x07FF
+#define COLOR_BLUE      0xF800
+#define COLOR_GREEN     0x07E0
 
-#define ST7735_MADCTL_MY  0x80
-#define ST7735_MADCTL_MX  0x40
-#define ST7735_MADCTL_MV  0x20
-#define ST7735_MADCTL_ML  0x10
-#define ST7735_MADCTL_RGB 0x00
-#define ST7735_MADCTL_BGR 0x08
-#define ST7735_MADCTL_MH  0x04
-
-#define ST7735_NOP     0x00
-#define ST7735_SWRESET 0x01
-#define ST7735_RDDID   0x04
-#define ST7735_RDDST   0x09
-
-#define ST7735_SLPIN   0x10
-#define ST7735_SLPOUT  0x11
-#define ST7735_PTLON   0x12
-#define ST7735_NORON   0x13
-
-#define ST7735_INVOFF  0x20
-#define ST7735_INVON   0x21
-#define ST7735_DISPOFF 0x28
-#define ST7735_DISPON  0x29
-#define ST7735_CASET   0x2A
-#define ST7735_RASET   0x2B
-#define ST7735_RAMWR   0x2C
-#define ST7735_RAMRD   0x2E
-
-#define ST7735_PTLAR   0x30
-#define ST7735_COLMOD  0x3A
-#define ST7735_MADCTL  0x36
-
-#define ST7735_FRMCTR1 0xB1
-#define ST7735_FRMCTR2 0xB2
-#define ST7735_FRMCTR3 0xB3
-#define ST7735_INVCTR  0xB4
-#define ST7735_DISSET5 0xB6
-
-#define ST7735_PWCTR1  0xC0
-#define ST7735_PWCTR2  0xC1
-#define ST7735_PWCTR3  0xC2
-#define ST7735_PWCTR4  0xC3
-#define ST7735_PWCTR5  0xC4
-#define ST7735_VMCTR1  0xC5
-
-#define ST7735_RDID1   0xDA
-#define ST7735_RDID2   0xDB
-#define ST7735_RDID3   0xDC
-#define ST7735_RDID4   0xDD
-
-#define ST7735_PWCTR6  0xFC
-
-#define ST7735_GMCTRP1 0xE0
-#define ST7735_GMCTRN1 0xE1
-
-// Color definitions
-#define BLACK   0x0000
-#define BLUE    0x001F
-#define RED     0xF800
-#define GREEN   0x07E0
-#define CYAN    0x07FF
-#define MAGENTA 0xF81F
-#define YELLOW  0xFFE0
-#define WHITE   0xFFFF
-#define color565(r, g, b) (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3))
-
-// Function prototypes
-void ST7735_Unselect(void);
-void ST7735_Init(uint8_t rotation);
-void ST7735_SetRotation(uint8_t m);
-void ST7735_DrawPixel(uint16_t x, uint16_t y, uint16_t color);
-void ST7735_WriteString(uint16_t x, uint16_t y, const char* str, FontDef font, uint16_t color, uint16_t bgcolor);
-void ST7735_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_t color, uint16_t bgcolor);
-void ST7735_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
+/* Public API -------------------------------------------------------------*/
+void ST7735_Init(SPI_HandleTypeDef *hspi);
 void ST7735_FillScreen(uint16_t color);
-void ST7735_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t* data);
-void ST7735_InvertColors(bool invert);
+void ST7735_DrawPixel(uint16_t x, uint16_t y, uint16_t color);
+void ST7735_DrawStringBig(uint16_t x, uint16_t y, const char *text, uint16_t color, uint16_t bg, uint8_t scale);
 
-// Optional: Backlight control
-void ST7735_SetBacklight(uint8_t state);
-void ST7735_SetPower(uint8_t state);
-
-#endif // __ST7735_H__
+#endif /* ST7735_H */

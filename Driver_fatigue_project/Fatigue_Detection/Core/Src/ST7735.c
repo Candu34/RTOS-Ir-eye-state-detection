@@ -1,369 +1,239 @@
-#include <ST7735.h>
 
-int16_t _width;       ///< Display width as modified by current rotation
-int16_t _height;      ///< Display height as modified by current rotation
-int16_t cursor_x;     ///< x location to start print()ing text
-int16_t cursor_y;     ///< y location to start print()ing text
-uint8_t rotation;     ///< Display rotation (0 thru 3)
-uint8_t _colstart;    ///< Some displays need this changed to offset
-uint8_t _rowstart;    ///< Some displays need this changed to offset
-uint8_t _xstart;
-uint8_t _ystart;
+/**
+  ******************************************************************************
+  * @file           : ST7735.c
+  * @brief          : ST7735 LCD driver (SPI, HAL) - implementation
+  ******************************************************************************
+  */
 
-const uint8_t init_cmds1[] = {            // Init for 7735R, part 1 (red or green tab)
-    15,                       // 15 commands in list:
-    ST7735_SWRESET,   DELAY,  //  1: Software reset, 0 args, w/delay
-      150,                    //     150 ms delay
-    ST7735_SLPOUT ,   DELAY,  //  2: Out of sleep mode, 0 args, w/delay
-      255,                    //     500 ms delay
-    ST7735_FRMCTR1, 3      ,  //  3: Frame rate ctrl - normal mode, 3 args:
-      0x01, 0x2C, 0x2D,       //     Rate = fosc/(1x2+40) * (LINE+2C+2D)
-    ST7735_FRMCTR2, 3      ,  //  4: Frame rate control - idle mode, 3 args:
-      0x01, 0x2C, 0x2D,       //     Rate = fosc/(1x2+40) * (LINE+2C+2D)
-    ST7735_FRMCTR3, 6      ,  //  5: Frame rate ctrl - partial mode, 6 args:
-      0x01, 0x2C, 0x2D,       //     Dot inversion mode
-      0x01, 0x2C, 0x2D,       //     Line inversion mode
-    ST7735_INVCTR , 1      ,  //  6: Display inversion ctrl, 1 arg, no delay:
-      0x07,                   //     No inversion
-    ST7735_PWCTR1 , 3      ,  //  7: Power control, 3 args, no delay:
-      0xA2,
-      0x02,                   //     -4.6V
-      0x84,                   //     AUTO mode
-    ST7735_PWCTR2 , 1      ,  //  8: Power control, 1 arg, no delay:
-      0xC5,                   //     VGH25 = 2.4C VGSEL = -10 VGH = 3 * AVDD
-    ST7735_PWCTR3 , 2      ,  //  9: Power control, 2 args, no delay:
-      0x0A,                   //     Opamp current small
-      0x00,                   //     Boost frequency
-    ST7735_PWCTR4 , 2      ,  // 10: Power control, 2 args, no delay:
-      0x8A,                   //     BCLK/2, Opamp current small & Medium low
-      0x2A,  
-    ST7735_PWCTR5 , 2      ,  // 11: Power control, 2 args, no delay:
-      0x8A, 0xEE,
-    ST7735_VMCTR1 , 1      ,  // 12: Power control, 1 arg, no delay:
-      0x0E,
-    ST7735_INVOFF , 0      ,  // 13: Don't invert display, no args, no delay
-    ST7735_COLMOD , 1      ,  // 15: set color mode, 1 arg, no delay:
-      0x05 };                 //     16-bit color
+#include "ST7735.h"
 
-#if (defined(ST7735_IS_128X128) || defined(ST7735_IS_160X128))
-const uint8_t init_cmds2[] = {            // Init for 7735R, part 2 (1.44" display)
-    2,                        //  2 commands in list:
-    ST7735_CASET  , 4      ,  //  1: Column addr set, 4 args, no delay:
-      0x00, 0x00,             //     XSTART = 0
-      0x00, 0x7F,             //     XEND = 127
-    ST7735_RASET  , 4      ,  //  2: Row addr set, 4 args, no delay:
-      0x00, 0x00,             //     XSTART = 0
-      0x00, 0x7F };           //     XEND = 127
-#endif // ST7735_IS_128X128
+static SPI_HandleTypeDef *hspi7735;
 
-#ifdef ST7735_IS_160X80
-const uint8_t init_cmds2[] = {            // Init for 7735S, part 2 (160x80 display)
-    3,                        //  3 commands in list:
-    ST7735_CASET  , 4      ,  //  1: Column addr set, 4 args, no delay:
-      0x00, 0x00,             //     XSTART = 0
-      0x00, 0x4F,             //     XEND = 79
-    ST7735_RASET  , 4      ,  //  2: Row addr set, 4 args, no delay:
-      0x00, 0x00,             //     XSTART = 0
-      0x00, 0x9F ,            //     XEND = 159
-    ST7735_INVON, 0 };        //  3: Invert colors
-#endif
-
-const uint8_t init_cmds3[] = {            // Init for 7735R, part 3 (red or green tab)
-    4,                        //  4 commands in list:
-    ST7735_GMCTRP1, 16      , //  1: Magical unicorn dust, 16 args, no delay:
-      0x02, 0x1c, 0x07, 0x12,
-      0x37, 0x32, 0x29, 0x2d,
-      0x29, 0x25, 0x2B, 0x39,
-      0x00, 0x01, 0x03, 0x10,
-    ST7735_GMCTRN1, 16      , //  2: Sparkles and rainbows, 16 args, no delay:
-      0x03, 0x1d, 0x07, 0x06,
-      0x2E, 0x2C, 0x29, 0x2D,
-      0x2E, 0x2E, 0x37, 0x3F,
-      0x00, 0x00, 0x02, 0x10,
-    ST7735_NORON  ,    DELAY, //  3: Normal display on, no args, w/delay
-      10,                     //     10 ms delay
-    ST7735_DISPON ,    DELAY, //  4: Main screen turn on, no args w/delay
-      100 };                  //     100 ms delay
-
-void ST7735_Select(void)
+static void ST7735_WriteCommand(uint8_t cmd)
 {
-    HAL_GPIO_WritePin(CS_PORT, CS_PIN, GPIO_PIN_RESET);
+  LCD_DC_CMD();
+  LCD_CS_LOW();
+  HAL_SPI_Transmit(hspi7735, &cmd, 1, HAL_MAX_DELAY);
+  LCD_CS_HIGH();
 }
 
-void ST7735_Unselect(void)
+static void ST7735_WriteData8(uint8_t data)
 {
-    HAL_GPIO_WritePin(CS_PORT, CS_PIN, GPIO_PIN_SET);
+  LCD_DC_DATA();
+  LCD_CS_LOW();
+  HAL_SPI_Transmit(hspi7735, &data, 1, HAL_MAX_DELAY);
+  LCD_CS_HIGH();
 }
 
-void ST7735_Reset(void)
+static void ST7735_WriteDataBuffer(uint8_t *data, uint16_t size)
 {
-    HAL_GPIO_WritePin(RST_PORT, RST_PIN, GPIO_PIN_RESET);
-    HAL_Delay(5);
-    HAL_GPIO_WritePin(RST_PORT, RST_PIN, GPIO_PIN_SET);
+  LCD_DC_DATA();
+  LCD_CS_LOW();
+  HAL_SPI_Transmit(hspi7735, data, size, HAL_MAX_DELAY);
+  LCD_CS_HIGH();
 }
 
-void ST7735_WriteCommand(uint8_t cmd)
+static void ST7735_SetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
-    HAL_GPIO_WritePin(DC_PORT, DC_PIN, GPIO_PIN_RESET);
-    HAL_SPI_Transmit(&ST7735_SPI_PORT, &cmd, sizeof(cmd), HAL_MAX_DELAY);
+  uint8_t buf[4];
+  x0 += ST7735_XSTART; x1 += ST7735_XSTART;
+  y0 += ST7735_YSTART; y1 += ST7735_YSTART;
+
+  ST7735_WriteCommand(0x2A);
+  buf[0] = (uint8_t)(x0 >> 8); buf[1] = (uint8_t)(x0 & 0xFF);
+  buf[2] = (uint8_t)(x1 >> 8); buf[3] = (uint8_t)(x1 & 0xFF);
+  ST7735_WriteDataBuffer(buf, 4);
+
+  ST7735_WriteCommand(0x2B);
+  buf[0] = (uint8_t)(y0 >> 8); buf[1] = (uint8_t)(y0 & 0xFF);
+  buf[2] = (uint8_t)(y1 >> 8); buf[3] = (uint8_t)(y1 & 0xFF);
+  ST7735_WriteDataBuffer(buf, 4);
+
+  ST7735_WriteCommand(0x2C);
 }
 
-void ST7735_WriteData(uint8_t* buff, size_t buff_size)
+void ST7735_FillScreen(uint16_t color)
 {
-    HAL_GPIO_WritePin(DC_PORT, DC_PIN, GPIO_PIN_SET);
-    HAL_SPI_Transmit(&ST7735_SPI_PORT, buff, buff_size, HAL_MAX_DELAY);
+  uint32_t pixels = ST7735_WIDTH * ST7735_HEIGHT;
+  uint8_t data[2] = { (uint8_t)(color >> 8), (uint8_t)(color & 0xFF) };
+
+  ST7735_SetAddressWindow(0, 0, ST7735_WIDTH - 1, ST7735_HEIGHT - 1);
+  LCD_DC_DATA();
+  LCD_CS_LOW();
+  for (uint32_t i = 0; i < pixels; i++) {
+    HAL_SPI_Transmit(hspi7735, data, 2, HAL_MAX_DELAY);
+  }
+  LCD_CS_HIGH();
 }
 
-void DisplayInit(const uint8_t *addr)
+void ST7735_Init(SPI_HandleTypeDef *hspi)
 {
-    uint8_t numCommands, numArgs;
-    uint16_t ms;
+  hspi7735 = hspi;
 
-    numCommands = *addr++;
-    while(numCommands--) {
-        uint8_t cmd = *addr++;
-        ST7735_WriteCommand(cmd);
+  ST7735_WriteCommand(0x01); HAL_Delay(150);
+  ST7735_WriteCommand(0x11); HAL_Delay(150);
 
-        numArgs = *addr++;
-        // If high bit set, delay follows args
-        ms = numArgs & DELAY;
-        numArgs &= ~DELAY;
-        if(numArgs) {
-            ST7735_WriteData((uint8_t*)addr, numArgs);
-            addr += numArgs;
+  ST7735_WriteCommand(0xB1);
+  uint8_t frm[] = {0x01, 0x2C, 0x2D};
+  ST7735_WriteDataBuffer(frm, 3);
+  ST7735_WriteCommand(0xB2);
+  ST7735_WriteDataBuffer(frm, 3);
+  ST7735_WriteCommand(0xB3);
+  uint8_t frm3[] = {0x01, 0x2C, 0x2D, 0x01, 0x2C, 0x2D};
+  ST7735_WriteDataBuffer(frm3, 6);
+
+  ST7735_WriteCommand(0xB4); ST7735_WriteData8(0x07);
+
+  ST7735_WriteCommand(0xC0);
+  uint8_t pw1[] = {0xA2, 0x02, 0x84}; ST7735_WriteDataBuffer(pw1, 3);
+  ST7735_WriteCommand(0xC1); ST7735_WriteData8(0xC5);
+  ST7735_WriteCommand(0xC2);
+  uint8_t pw3[] = {0x0A, 0x00}; ST7735_WriteDataBuffer(pw3, 2);
+  ST7735_WriteCommand(0xC3);
+  uint8_t pw4[] = {0x8A, 0x2A}; ST7735_WriteDataBuffer(pw4, 2);
+  ST7735_WriteCommand(0xC4);
+  uint8_t pw5[] = {0x8A, 0xEE}; ST7735_WriteDataBuffer(pw5, 2);
+  ST7735_WriteCommand(0xC5); ST7735_WriteData8(0x14);
+
+  ST7735_WriteCommand(0x3A); ST7735_WriteData8(0x05);
+  ST7735_WriteCommand(0x36); ST7735_WriteData8(0x78);
+
+  ST7735_WriteCommand(0xE0);
+  uint8_t gp[] = {0x02,0x1C,0x07,0x12,0x37,0x32,0x29,0x2D,0x29,0x25,0x2B,0x39,0x00,0x01,0x03,0x10};
+  ST7735_WriteDataBuffer(gp, 16);
+  ST7735_WriteCommand(0xE1);
+  uint8_t gn[] = {0x03,0x1D,0x07,0x06,0x2E,0x2C,0x29,0x2D,0x2E,0x2E,0x37,0x3F,0x00,0x00,0x02,0x10};
+  ST7735_WriteDataBuffer(gn, 16);
+
+  ST7735_WriteCommand(0x21);
+
+  ST7735_WriteCommand(0x13);
+  ST7735_WriteCommand(0x29);
+  HAL_Delay(100);
+}
+
+void ST7735_DrawPixel(uint16_t x, uint16_t y, uint16_t color)
+{
+  if (x >= ST7735_WIDTH || y >= ST7735_HEIGHT) return;
+
+  uint16_t hw_x = (ST7735_WIDTH  - 1) - x;
+  uint16_t hw_y = (ST7735_HEIGHT - 1) - y;
+
+  uint8_t data[2] = { (uint8_t)(color >> 8), (uint8_t)(color & 0xFF) };
+  ST7735_SetAddressWindow(hw_x, hw_y, hw_x, hw_y);
+  LCD_DC_DATA();
+  LCD_CS_LOW();
+  HAL_SPI_Transmit(hspi7735, data, 2, HAL_MAX_DELAY);
+  LCD_CS_HIGH();
+}
+
+static const uint8_t font_space[7] = {0,0,0,0,0,0,0};
+static const uint8_t font_let[7]   = {0x1F,0x1F,0x1F,0x1F,0x1F,0x1F,0x1F};
+
+static const uint8_t font_A[7] = {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
+static const uint8_t font_B[7] = {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
+static const uint8_t font_C[7] = {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
+static const uint8_t font_D[7] = {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E};
+static const uint8_t font_E[7] = {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
+static const uint8_t font_H[7] = {0x11,0x11,0x11,0x1F,0x11,0x11,0x11};
+static const uint8_t font_L[7] = {0x10,0x10,0x10,0x10,0x10,0x10,0x1F};
+static const uint8_t font_O[7] = {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E};
+static const uint8_t font_R[7] = {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
+static const uint8_t font_W[7] = {0x11,0x11,0x11,0x15,0x15,0x1B,0x11};
+static const uint8_t font_F[7] = {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10};
+static const uint8_t font_G[7] = {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F};
+static const uint8_t font_I[7] = {0x1F,0x04,0x04,0x04,0x04,0x04,0x1F};
+static const uint8_t font_J[7] = {0x01,0x01,0x01,0x01,0x11,0x11,0x0E};
+static const uint8_t font_K[7] = {0x11,0x12,0x14,0x18,0x14,0x12,0x11};
+static const uint8_t font_M[7] = {0x11,0x1B,0x15,0x15,0x11,0x11,0x11};
+static const uint8_t font_N[7] = {0x11,0x19,0x19,0x15,0x13,0x13,0x11};
+static const uint8_t font_P[7] = {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
+static const uint8_t font_Q[7] = {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D};
+static const uint8_t font_S[7] = {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E};
+static const uint8_t font_T[7] = {0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
+static const uint8_t font_U[7] = {0x11,0x11,0x11,0x11,0x11,0x11,0x0E};
+static const uint8_t font_V[7] = {0x11,0x11,0x11,0x11,0x11,0x0A,0x04};
+static const uint8_t font_X[7] = {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11};
+static const uint8_t font_Y[7] = {0x11,0x11,0x0A,0x04,0x04,0x04,0x04};
+static const uint8_t font_Z[7] = {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F};
+static const uint8_t font_0[7] = {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E};
+static const uint8_t font_1[7] = {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E};
+static const uint8_t font_2[7] = {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F};
+static const uint8_t font_3[7] = {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E};
+static const uint8_t font_4[7] = {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02};
+static const uint8_t font_5[7] = {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E};
+static const uint8_t font_6[7] = {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E};
+static const uint8_t font_7[7] = {0x1F,0x01,0x02,0x04,0x08,0x08,0x08};
+static const uint8_t font_8[7] = {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E};
+static const uint8_t font_9[7] = {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C};
+
+static const uint8_t* ST7735_GetFont5x7(char c)
+{
+  if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+  switch (c) {
+    case 'A': return font_A;
+    case 'B': return font_B;
+    case 'C': return font_C;
+    case 'D': return font_D;
+    case 'E': return font_E;
+    case 'H': return font_H;
+    case 'L': return font_L;
+    case 'O': return font_O;
+    case 'R': return font_R;
+    case 'W': return font_W;
+    case 'F': return font_F;
+    case 'G': return font_G;
+    case 'I': return font_I;
+    case 'J': return font_J;  
+    case 'K': return font_K;
+    case 'M': return font_M;
+    case 'N': return font_N;
+    case 'P': return font_P;
+    case 'Q': return font_Q;
+    case 'S': return font_S;
+    case 'T': return font_T;
+    case 'U': return font_U;
+    case 'V': return font_V;
+    case 'X': return font_X;
+    case 'Y': return font_Y;
+    case 'Z': return font_Z;
+    case '0': return font_0;
+    case '1': return font_1;
+    case '2': return font_2;
+    case '3': return font_3;
+    case '4': return font_4;
+    case '5': return font_5;
+    case '6': return font_6;
+    case '7': return font_7;
+    case '8': return font_8;
+    case '9': return font_9;
+    case ' ': return font_space;
+    default:  return font_let;
+  }
+}
+
+void ST7735_DrawStringBig(uint16_t x, uint16_t y, const char *text, uint16_t color, uint16_t bg, uint8_t scale)
+{
+  uint16_t start_x = x;
+  while (*text)
+  {
+    char c = *text++;
+    if (c == '\n') { y += (8 * scale); x = start_x; continue; }
+
+    const uint8_t *glyph = ST7735_GetFont5x7(c);
+    for (uint8_t row = 0; row < 7; row++) {
+      uint8_t bits = glyph[row];
+      for (uint8_t col = 0; col < 5; col++) {
+        uint8_t mask = (uint8_t)(1U << (4 - col));
+        uint16_t px_color = (bits & mask) ? color : bg;
+        for (uint8_t dy = 0; dy < scale; dy++) {
+          for (uint8_t dx = 0; dx < scale; dx++) {
+            ST7735_DrawPixel(x + col*scale + dx, y + row*scale + dy, px_color);
+          }
         }
-
-        if(ms) {
-            ms = *addr++;
-            if(ms == 255) ms = 500;
-            HAL_Delay(ms);
-        }
+      }
     }
-}
-
-void ST7735_SetAddressWindow(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1)
-{
-    // column address set
-    ST7735_WriteCommand(ST7735_CASET);
-    uint8_t data[] = { 0x00, x0 + _xstart, 0x00, x1 + _xstart };
-    ST7735_WriteData(data, sizeof(data));
-
-    // row address set
-    ST7735_WriteCommand(ST7735_RASET);
-    data[1] = y0 + _ystart;
-    data[3] = y1 + _ystart;
-    ST7735_WriteData(data, sizeof(data));
-
-    // write to RAM
-    ST7735_WriteCommand(ST7735_RAMWR);
-}
-
-void ST7735_Init(uint8_t rotation)
-{
-    // Optional: Enable power and backlight
-    ST7735_SetPower(1);
-    ST7735_SetBacklight(1);
-    
-    ST7735_Select();
-    ST7735_Reset();
-    DisplayInit(init_cmds1);
-    DisplayInit(init_cmds2);
-    DisplayInit(init_cmds3);
-    
-#if ST7735_IS_160X80
-    _colstart = 24;
-    _rowstart = 0;
-    /*****  IF Doesn't work, remove the code below (before #elif) *****/
-    uint8_t data = 0xC0;
-    ST7735_Select();
-    ST7735_WriteCommand(ST7735_MADCTL);
-    ST7735_WriteData(&data,1);
-    ST7735_Unselect();
-
-#elif ST7735_IS_128X128
-    _colstart = 2;
-    _rowstart = 3;
-#else
-    _colstart = 0;
-    _rowstart = 0;
-#endif
-    ST7735_SetRotation(rotation);
-    ST7735_Unselect();
-}
-
-void ST7735_SetRotation(uint8_t m)
-{
-    uint8_t madctl = 0;
-
-    rotation = m % 4; // can't be higher than 3
-
-    switch (rotation)
-    {
-    case 0:
-#if ST7735_IS_160X80
-        madctl = ST7735_MADCTL_MX | ST7735_MADCTL_MY | ST7735_MADCTL_BGR;
-#else
-        madctl = ST7735_MADCTL_MX | ST7735_MADCTL_MY | ST7735_MADCTL_RGB;
-        _height = ST7735_HEIGHT;
-        _width = ST7735_WIDTH;
-        _xstart = _colstart;
-        _ystart = _rowstart;
-#endif
-        break;
-    case 1:
-#if ST7735_IS_160X80
-        madctl = ST7735_MADCTL_MY | ST7735_MADCTL_MV | ST7735_MADCTL_BGR;
-#else
-        madctl = ST7735_MADCTL_MY | ST7735_MADCTL_MV | ST7735_MADCTL_RGB;
-        _width = ST7735_HEIGHT;
-        _height = ST7735_WIDTH;
-        _ystart = _colstart;
-        _xstart = _rowstart;
-#endif
-        break;
-    case 2:
-#if ST7735_IS_160X80
-        madctl = ST7735_MADCTL_BGR;
-#else
-        madctl = ST7735_MADCTL_RGB;
-        _height = ST7735_HEIGHT;
-        _width = ST7735_WIDTH;
-        _xstart = _colstart;
-        _ystart = _rowstart;
-#endif
-        break;
-    case 3:
-#if ST7735_IS_160X80
-        madctl = ST7735_MADCTL_MX | ST7735_MADCTL_MV | ST7735_MADCTL_BGR;
-#else
-        madctl = ST7735_MADCTL_MX | ST7735_MADCTL_MV | ST7735_MADCTL_RGB;
-        _width = ST7735_HEIGHT;
-        _height = ST7735_WIDTH;
-        _ystart = _colstart;
-        _xstart = _rowstart;
-#endif
-        break;
-    }
-    
-    ST7735_Select();
-    ST7735_WriteCommand(ST7735_MADCTL);
-    ST7735_WriteData(&madctl,1);
-    ST7735_Unselect();
-}
-
-void ST7735_DrawPixel(uint16_t x, uint16_t y, uint16_t color) 
-{
-    if((x >= _width) || (y >= _height))
-        return;
-
-    ST7735_Select();
-
-    ST7735_SetAddressWindow(x, y, x+1, y+1);
-    uint8_t data[] = { color >> 8, color & 0xFF };
-    ST7735_WriteData(data, sizeof(data));
-
-    ST7735_Unselect();
-}
-
-void ST7735_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_t color, uint16_t bgcolor) 
-{
-    uint32_t i, b, j;
-
-    ST7735_SetAddressWindow(x, y, x+font.width-1, y+font.height-1);
-
-    for(i = 0; i < font.height; i++) {
-        b = font.data[(ch - 32) * font.height + i];
-        for(j = 0; j < font.width; j++) {
-            if((b << j) & 0x8000)  {
-                uint8_t data[] = { color >> 8, color & 0xFF };
-                ST7735_WriteData(data, sizeof(data));
-            } else {
-                uint8_t data[] = { bgcolor >> 8, bgcolor & 0xFF };
-                ST7735_WriteData(data, sizeof(data));
-            }
-        }
-    }
-}
-
-void ST7735_WriteString(uint16_t x, uint16_t y, const char* str, FontDef font, uint16_t color, uint16_t bgcolor) 
-{
-    ST7735_Select();
-
-    while(*str) {
-        if(x + font.width >= _width) {
-            x = 0;
-            y += font.height;
-            if(y + font.height >= _height) {
-                break;
-            }
-
-            if(*str == ' ') {
-                // skip spaces in the beginning of the new line
-                str++;
-                continue;
-            }
-        }
-
-        ST7735_WriteChar(x, y, *str, font, color, bgcolor);
-        x += font.width;
-        str++;
-    }
-
-    ST7735_Unselect();
-}
-
-void ST7735_FillRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color)
-{
-    if((x >= _width) || (y >= _height)) return;
-    if((x + w - 1) >= _width) w = _width - x;
-    if((y + h - 1) >= _height) h = _height - y;
-
-    ST7735_Select();
-    ST7735_SetAddressWindow(x, y, x+w-1, y+h-1);
-
-    uint8_t data[] = { color >> 8, color & 0xFF };
-    HAL_GPIO_WritePin(DC_PORT, DC_PIN, GPIO_PIN_SET);
-    for(y = h; y > 0; y--) {
-        for(x = w; x > 0; x--) {
-            HAL_SPI_Transmit(&ST7735_SPI_PORT, data, sizeof(data), HAL_MAX_DELAY);
-        }
-    }
-
-    ST7735_Unselect();
-}
-
-void ST7735_FillScreen(uint16_t color) 
-{
-    ST7735_FillRectangle(0, 0, _width, _height, color);
-}
-
-void ST7735_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t* data) 
-{
-    if((x >= _width) || (y >= _height)) return;
-    if((x + w - 1) >= _width) return;
-    if((y + h - 1) >= _height) return;
-
-    ST7735_Select();
-    ST7735_SetAddressWindow(x, y, x+w-1, y+h-1);
-    ST7735_WriteData((uint8_t*)data, sizeof(uint16_t)*w*h);
-    ST7735_Unselect();
-}
-
-void ST7735_InvertColors(bool invert) 
-{
-    ST7735_Select();
-    ST7735_WriteCommand(invert ? ST7735_INVON : ST7735_INVOFF);
-    ST7735_Unselect();
-}
-
-// Optional: Backlight control
-void ST7735_SetBacklight(uint8_t state)
-{
-    HAL_GPIO_WritePin(LCD_LED_PORT, LCD_LED_PIN, state ? GPIO_PIN_SET : GPIO_PIN_RESET);
-}
-
-// Optional: Power control
-void ST7735_SetPower(uint8_t state)
-{
-    HAL_GPIO_WritePin(LCD_PWR_PORT, LCD_PWR_PIN, state ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    x += (6 * scale);
+  }
 }

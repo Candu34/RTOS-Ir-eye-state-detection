@@ -23,6 +23,8 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "ST7735.h"
+#include "ST7735_Image.h"
+#include "OV7725.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -45,6 +47,8 @@
 DCMI_HandleTypeDef hdcmi;
 DMA_HandleTypeDef hdma_dcmi;
 
+I2C_HandleTypeDef hi2c1;
+
 SPI_HandleTypeDef hspi4;
 
 /* Definitions for defaultTask */
@@ -58,8 +62,8 @@ const osThreadAttr_t defaultTask_attributes = {
 osThreadId_t imageProcessingHandle;
 const osThreadAttr_t imageProcessing_attributes = {
   .name = "imageProcessing",
-  .stack_size = 128 * 4,
-  .priority = (osPriority_t) osPriorityRealtime6,
+  .stack_size = 1024 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
 };
 /* Definitions for reactionTask */
 osThreadId_t reactionTaskHandle;
@@ -74,8 +78,10 @@ const osMessageQueueAttr_t CommunicationQueue_attributes = {
   .name = "CommunicationQueue"
 };
 /* USER CODE BEGIN PV */
-extern SPI_HandleTypeDef hspi1;
-static uint8_t Button_RisingEdge_PC13(void);
+  static uint8_t Button_RisingEdge_PC13(void);
+
+ static OV7725_Config_t cam_cfg;
+ static OV7725_Status_t cam_status = OV7725_ERR_PARAM;
 
 /* USER CODE END PV */
 
@@ -84,8 +90,9 @@ void SystemClock_Config(void);
 static void MPU_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
-static void MX_DCMI_Init(void);
 static void MX_SPI4_Init(void);
+static void MX_I2C1_Init(void);
+static void MX_DCMI_Init(void);
 void StartDefaultTask(void *argument);
 void StartImageProcessing(void *argument);
 void StartReactionTask(void *argument);
@@ -132,17 +139,14 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-  HAL_GPIO_WritePin(GPIOE, GPIO_PIN_1, GPIO_PIN_SET);
-	/* Infinite loop */
-	// while (1)
-	// {
-	//   }
-	// }
 
   /* USER CODE END 1 */
 
   /* MPU Configuration--------------------------------------------------------*/
   MPU_Config();
+
+  /* Enable D-Cache---------------------------------------------------------*/
+  SCB_EnableDCache();
 
   /* MCU Configuration--------------------------------------------------------*/
 
@@ -157,16 +161,56 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
+    __HAL_RCC_D2SRAM1_CLK_ENABLE();
+  __HAL_RCC_D2SRAM2_CLK_ENABLE();
+  __HAL_RCC_D2SRAM3_CLK_ENABLE();
+  HAL_RCC_MCOConfig(RCC_MCO1, RCC_MCO1SOURCE_HSI, RCC_MCODIV_3);
 
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_DMA_Init();
-  MX_DCMI_Init();
   MX_SPI4_Init();
+  MX_I2C1_Init();
+  MX_DCMI_Init();
   /* USER CODE BEGIN 2 */
 
+  hdma_dcmi.Init.FIFOMode      = DMA_FIFOMODE_DISABLE;
+  hdma_dcmi.Init.MemBurst      = DMA_MBURST_SINGLE;
+  hdma_dcmi.Init.PeriphBurst   = DMA_PBURST_SINGLE;
+  /* Override CubeMX: OV sensors drive VSYNC active-high. */
+  /* Re-init DCMI so the polarity fields actually reach the hardware. */
+  if (HAL_DCMI_Init(&hdcmi) != HAL_OK) { Error_Handler(); }
+  if (HAL_DMA_Init(&hdma_dcmi) != HAL_OK) { Error_Handler(); }
+  __HAL_LINKDMA(&hdcmi, DMA_Handle, hdma_dcmi);
+  if (HAL_DMA_Init(&hdma_dcmi) != HAL_OK) { Error_Handler(); }
+  
+  __HAL_LINKDMA(&hdcmi, DMA_Handle, hdma_dcmi);
+  
+  /* Display */
+  LCD_BL_OFF();
+  HAL_Delay(100);
+  ST7735_Init(&hspi4);
+  ST7735_Image_Init(&hspi4);
+  LCD_BL_ON();
+  ST7735_FillScreenFast(COLOR_BLACK);
+
+  /* Camera */
+  cam_cfg.hdcmi     = &hdcmi;
+  cam_cfg.hi2c      = &hi2c1;
+  cam_cfg.htim_xclk = NULL;            /* MCO1 on PA8 */
+  cam_cfg.pwdn_port = GPIOA;           /* PA7 */
+  cam_cfg.pwdn_pin  = GPIO_PIN_7;
+  cam_cfg.rst_port  = NULL;            /* not routed */
+
+  cam_status = OV7725_Init(&cam_cfg, OV7725_RES_QQVGA);
+  HAL_Delay(200);
+
+  if (cam_status != OV7725_OK)
+  {
+    ST7735_DrawStringBig(4, 4, "CAM ERR", COLOR_WHITE, COLOR_BLACK, 2);
+  }
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -266,7 +310,7 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.SYSCLKDivider = RCC_SYSCLK_DIV1;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_HCLK_DIV1;
   RCC_ClkInitStruct.APB3CLKDivider = RCC_APB3_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_APB1_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_APB1_DIV2;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_APB2_DIV2;
   RCC_ClkInitStruct.APB4CLKDivider = RCC_APB4_DIV1;
 
@@ -295,7 +339,7 @@ static void MX_DCMI_Init(void)
   hdcmi.Instance = DCMI;
   hdcmi.Init.SynchroMode = DCMI_SYNCHRO_HARDWARE;
   hdcmi.Init.PCKPolarity = DCMI_PCKPOLARITY_RISING;
-  hdcmi.Init.VSPolarity = DCMI_VSPOLARITY_LOW;
+  hdcmi.Init.VSPolarity = DCMI_VSPOLARITY_HIGH;
   hdcmi.Init.HSPolarity = DCMI_HSPOLARITY_LOW;
   hdcmi.Init.CaptureRate = DCMI_CR_ALL_FRAME;
   hdcmi.Init.ExtendedDataMode = DCMI_EXTEND_DATA_8B;
@@ -311,6 +355,54 @@ static void MX_DCMI_Init(void)
   /* USER CODE BEGIN DCMI_Init 2 */
 
   /* USER CODE END DCMI_Init 2 */
+
+}
+
+/**
+  * @brief I2C1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C1_Init(void)
+{
+
+  /* USER CODE BEGIN I2C1_Init 0 */
+
+  /* USER CODE END I2C1_Init 0 */
+
+  /* USER CODE BEGIN I2C1_Init 1 */
+
+  /* USER CODE END I2C1_Init 1 */
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.Timing = 0x00707CBB;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2 = 0;
+  hi2c1.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Analogue filter
+  */
+  if (HAL_I2CEx_ConfigAnalogFilter(&hi2c1, I2C_ANALOGFILTER_ENABLE) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Digital filter
+  */
+  if (HAL_I2CEx_ConfigDigitalFilter(&hi2c1, 0) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C1_Init 2 */
+
+  /* USER CODE END I2C1_Init 2 */
 
 }
 
@@ -333,16 +425,16 @@ static void MX_SPI4_Init(void)
   hspi4.Instance = SPI4;
   hspi4.Init.Mode = SPI_MODE_MASTER;
   hspi4.Init.Direction = SPI_DIRECTION_2LINES_TXONLY;
-  hspi4.Init.DataSize = SPI_DATASIZE_4BIT;
+  hspi4.Init.DataSize = SPI_DATASIZE_8BIT;
   hspi4.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi4.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi4.Init.NSS = SPI_NSS_SOFT;
-  hspi4.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8;
+  hspi4.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_4;
   hspi4.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi4.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi4.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
   hspi4.Init.CRCPolynomial = 0x0;
-  hspi4.Init.NSSPMode = SPI_NSS_PULSE_ENABLE;
+  hspi4.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
   hspi4.Init.NSSPolarity = SPI_NSS_POLARITY_LOW;
   hspi4.Init.FifoThreshold = SPI_FIFO_THRESHOLD_01DATA;
   hspi4.Init.TxCRCInitializationPattern = SPI_CRC_INITIALIZATION_ALL_ZERO_PATTERN;
@@ -398,19 +490,19 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3|LCD_LED_Pin|LCD_CS_Pin|LCD_CSE13_Pin
+  HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3|LCD_LED_Pin|LCD_CS_Pin|LCD_DC_Pin
                           |GPIO_PIN_15, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(CAM_PWDN_GPIO_Port, CAM_PWDN_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, GPIO_PIN_1|GPIO_PIN_2, GPIO_PIN_RESET);
 
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(LCD_PWR_GPIO_Port, LCD_PWR_Pin, GPIO_PIN_SET);
-
-  /*Configure GPIO pins : PE3 LCD_LED_Pin LCD_CS_Pin LCD_CSE13_Pin
-                           PE15 LCD_PWR_Pin */
-  GPIO_InitStruct.Pin = GPIO_PIN_3|LCD_LED_Pin|LCD_CS_Pin|LCD_CSE13_Pin
-                          |GPIO_PIN_15|LCD_PWR_Pin;
+  /*Configure GPIO pins : PE3 LCD_LED_Pin LCD_CS_Pin LCD_DC_Pin
+                           PE15 */
+  GPIO_InitStruct.Pin = GPIO_PIN_3|LCD_LED_Pin|LCD_CS_Pin|LCD_DC_Pin
+                          |GPIO_PIN_15;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -422,11 +514,18 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
+  /*Configure GPIO pin : CAM_PWDN_Pin */
+  GPIO_InitStruct.Pin = CAM_PWDN_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(CAM_PWDN_GPIO_Port, &GPIO_InitStruct);
+
   /*Configure GPIO pin : PA8 */
   GPIO_InitStruct.Pin = GPIO_PIN_8;
   GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
   GPIO_InitStruct.Alternate = GPIO_AF0_MCO;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
@@ -468,21 +567,9 @@ HAL_GPIO_WritePin(GPIOE, GPIO_PIN_15, GPIO_PIN_SET);
 void StartDefaultTask(void *argument)
 {
   /* USER CODE BEGIN 5 */
-ST7735_Init(0);
-  fillScreen(BLACK);
-
-
-  for (;;)
+for(;;)
   {
-    ST7735_SetRotation(0);
-    ST7735_WriteString(0, 0, "HELLO", Font_11x18, RED, BLACK);
     osDelay(1000);
-    fillScreen(BLACK);
-    
-    ST7735_SetRotation(1);
-    ST7735_WriteString(0, 0, "STM32H750", Font_16x26, GREEN, BLACK);
-    osDelay(1000);
-    fillScreen(BLACK);
   }
   /* USER CODE END 5 */
 }
@@ -497,18 +584,26 @@ ST7735_Init(0);
 void StartImageProcessing(void *argument)
 {
   /* USER CODE BEGIN StartImageProcessing */
-  /* Infinite loop */
+
   uint8_t alertId = 0x01;
+  uint8_t *frame;
+  /* Infinite loop */
   for(;;)
   {
-
-
-    if (Button_RisingEdge_PC13()){
-    
-      osStatus_t status = osMessageQueuePut(CommunicationQueueHandle, &alertId, 0, 0);
-      
+    if (cam_status == OV7725_OK)
+    {
+      if (OV7725_CaptureSnapshot(&frame, 200) == OV7725_OK)
+      {
+        ST7735_DrawImageFitted(frame,
+                               OV7725_GetWidth(), OV7725_GetHeight(),
+                               false);  
+      }
     }
-    osDelay(1);
+
+    if (Button_RisingEdge_PC13()) {
+      osMessageQueuePut(CommunicationQueueHandle, &alertId, 0, 0);
+    }
+    osDelay(30);
   }
   /* USER CODE END StartImageProcessing */
 }
@@ -528,7 +623,7 @@ void StartReactionTask(void *argument)
 
 for (;;)
 {
-    uint8_t receivedAlertId;
+    
 
     if (osMessageQueueGet(CommunicationQueueHandle, &receivedAlertId, NULL, 0) == osOK)
     {
@@ -542,7 +637,6 @@ for (;;)
     // heartbeat: proves this task is alive
     HAL_GPIO_TogglePin(GPIOE, GPIO_PIN_3);
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_1, GPIO_PIN_SET);
-    // Turn off the LED after a short delay
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_2, GPIO_PIN_RESET);
     osDelay(500);
 }

@@ -57,18 +57,18 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define CAM_PWDN_Pin GPIO_PIN_7
+#define CAM_PWDN_GPIO_Port GPIOA
 #define LCD_LED_Pin GPIO_PIN_10
 #define LCD_LED_GPIO_Port GPIOE
 #define LCD_CS_Pin GPIO_PIN_11
 #define LCD_CS_GPIO_Port GPIOE
 #define LCD_SCLK_Pin GPIO_PIN_12
 #define LCD_SCLK_GPIO_Port GPIOE
-#define LCD_CSE13_Pin GPIO_PIN_13
-#define LCD_CSE13_GPIO_Port GPIOE
+#define LCD_DC_Pin GPIO_PIN_13
+#define LCD_DC_GPIO_Port GPIOE
 #define LCD_MOSI_Pin GPIO_PIN_14
 #define LCD_MOSI_GPIO_Port GPIOE
-#define LCD_PWR_Pin GPIO_PIN_1
-#define LCD_PWR_GPIO_Port GPIOE
 
 /* USER CODE BEGIN Private defines */
 

@@ -54,6 +54,14 @@ MEMORY
 /* Define output sections */
 SECTIONS
 {
+
+.camera_buffers (NOLOAD) :
+  {
+    . = ALIGN(32);
+    *(.camera_buffers)
+    . = ALIGN(32);
+  } >RAM_D2
+
   /* The startup code goes first into FLASH */
   .isr_vector :
   {
