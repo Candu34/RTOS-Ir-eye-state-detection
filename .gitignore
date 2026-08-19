@@ -5,6 +5,8 @@
 .vscode/ipch
 .Driver_fatigue_project\.metadata
 
+.Driver_fatigue_project\Fatigue_Detection\CLAUDE.md
+
 # Build output
 Debug/
 
