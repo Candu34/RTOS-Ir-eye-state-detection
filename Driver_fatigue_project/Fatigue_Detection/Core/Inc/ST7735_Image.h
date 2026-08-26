@@ -31,4 +31,10 @@ void ST7735_DrawTestPattern(void);
 
 void ST7735_FillScreenFast(uint16_t color);
 
+/** @brief Solid-fill an axis-aligned rectangle. */
+void ST7735_FillRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
+
+/** @brief 1px outline of an axis-aligned rectangle (four ST7735_FillRect calls). */
+void ST7735_DrawRectOutline(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
+
 #endif /* ST7735_IMAGE_H */

@@ -7,6 +7,7 @@
   */
 
 #include "ST7735.h"
+#include <string.h>
 
 static SPI_HandleTypeDef *hspi7735;
 
@@ -236,4 +237,41 @@ void ST7735_DrawStringBig(uint16_t x, uint16_t y, const char *text, uint16_t col
     }
     x += (6 * scale);
   }
+}
+
+void ST7735_PrintU32(uint16_t x, uint16_t y, const char *label, uint32_t value,
+                     uint8_t digits, uint16_t color, uint16_t bg, uint8_t scale)
+{
+  char buf[24];
+  uint8_t len = 0;
+
+  while (label[len] && (len < sizeof(buf) - 1U)) { buf[len] = label[len]; len++; }
+  if (digits > (sizeof(buf) - 1U - len)) { digits = (uint8_t)(sizeof(buf) - 1U - len); }
+
+  for (uint8_t i = 0; i < digits; i++)
+  {
+    uint32_t div = 1U;
+    for (uint8_t j = 1U; j < (uint8_t)(digits - i); j++) { div *= 10U; }
+    buf[len + i] = (char)('0' + ((value / div) % 10U));
+  }
+  buf[len + digits] = '\0';
+
+  ST7735_DrawStringBig(x, y, buf, color, bg, scale);
+}
+
+void ST7735_PrintHex32(uint16_t x, uint16_t y, const char *label, uint32_t value,
+                       uint16_t color, uint16_t bg, uint8_t scale)
+{
+  static const char hex_digits[] = "0123456789ABCDEF";
+  char buf[24];
+  uint8_t len = 0;
+
+  while (label[len] && (len < sizeof(buf) - 1U)) { buf[len] = label[len]; len++; }
+  for (int8_t i = 7; (i >= 0) && (len < sizeof(buf) - 1U); i--)
+  {
+    buf[len++] = hex_digits[(value >> (i * 4)) & 0xFU];
+  }
+  buf[len] = '\0';
+
+  ST7735_DrawStringBig(x, y, buf, color, bg, scale);
 }

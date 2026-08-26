@@ -225,6 +225,36 @@ void ST7735_FillScreenFast(uint16_t color)
   img_stream_end();
 }
 
+void ST7735_FillRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color)
+{
+  uint16_t i, row;
+
+  if (!img_begin_rect(x, y, w, h)) { return; }
+
+  for (i = 0U; i < w; i++)
+  {
+    line_buf[i * 2U]      = (uint8_t)(color >> 8);
+    line_buf[i * 2U + 1U] = (uint8_t)(color & 0xFF);
+  }
+
+  img_stream_begin();
+  for (row = 0U; row < h; row++)
+  {
+    img_stream_row((uint16_t)(w * 2U));
+  }
+  img_stream_end();
+}
+
+void ST7735_DrawRectOutline(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color)
+{
+  if ((w == 0U) || (h == 0U)) { return; }
+
+  ST7735_FillRect(x, y, w, 1U, color);                      /* top    */
+  ST7735_FillRect(x, (uint16_t)(y + h - 1U), w, 1U, color);  /* bottom */
+  ST7735_FillRect(x, y, 1U, h, color);                       /* left   */
+  ST7735_FillRect((uint16_t)(x + w - 1U), y, 1U, h, color);  /* right  */
+}
+
 void ST7735_DrawTestPattern(void)
 {
   static const uint16_t bars[8] = {

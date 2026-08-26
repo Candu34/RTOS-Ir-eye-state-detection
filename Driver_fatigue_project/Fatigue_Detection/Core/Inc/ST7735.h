@@ -48,4 +48,12 @@ void ST7735_FillScreen(uint16_t color);
 void ST7735_DrawPixel(uint16_t x, uint16_t y, uint16_t color);
 void ST7735_DrawStringBig(uint16_t x, uint16_t y, const char *text, uint16_t color, uint16_t bg, uint8_t scale);
 
+/** @brief Print label + zero-padded decimal, e.g. "EYE 0087". No printf/sprintf. */
+void ST7735_PrintU32(uint16_t x, uint16_t y, const char *label, uint32_t value,
+                     uint8_t digits, uint16_t color, uint16_t bg, uint8_t scale);
+
+/** @brief Print label + zero-padded 8-digit hex, e.g. "CLK 1CA35F00". */
+void ST7735_PrintHex32(uint16_t x, uint16_t y, const char *label, uint32_t value,
+                       uint16_t color, uint16_t bg, uint8_t scale);
+
 #endif /* ST7735_H */

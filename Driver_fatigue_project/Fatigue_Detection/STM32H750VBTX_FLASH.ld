@@ -74,8 +74,16 @@ SECTIONS
   .text :
   {
     . = ALIGN(4);
-    *(.text)           /* .text sections (code) */
-    *(.text*)          /* .text* sections (code) */
+    /* st_sssa8_ch_nn_mat_mult_deep_conv2d_3x3.o (NetworkRuntime1020_CM7_GCC.a)
+       carries a .text section demanding 64K alignment - excluded here and
+       given its own output section (.text_ai_kernel, immediately after this
+       one), because an output section's start address is aligned to the MAX
+       alignment of every input section assigned to it: leaving this pattern
+       anywhere inside .text, even last, would still force the whole .text
+       section to start on a 64K boundary right after .isr_vector, wasting a
+       gap we can't spare on a 128K part. */
+    *(EXCLUDE_FILE(*st_sssa8_ch_nn_mat_mult_deep_conv2d_3x3.o) .text)
+    *(EXCLUDE_FILE(*st_sssa8_ch_nn_mat_mult_deep_conv2d_3x3.o) .text*)
     *(.glue_7)         /* glue arm to thumb code */
     *(.glue_7t)        /* glue thumb to arm code */
     *(.eh_frame)
@@ -85,6 +93,22 @@ SECTIONS
 
     . = ALIGN(4);
     _etext = .;        /* define a global symbols at end of code */
+  } >FLASH
+
+  /* The 64K-aligned AI kernel, placed HERE - directly after .text and before
+     .rodata - and not later on. In a 128K flash the only 64K-aligned
+     addresses are 0x08010000 and 0x08020000, and the latter is the end of
+     flash, so this section has exactly one viable home. Placing it after
+     .rodata/.data would push the location counter past 0x08010000 first,
+     forcing it to 0x08020000 and off the end of the device.
+
+     Consequence to respect: .text must end below 0x08010000, i.e. stay under
+     64,864 bytes. If it ever grows past that the link fails loudly; the fix
+     then is SUBALIGN(4) here (overrides the vendor's requested alignment -
+     untested on hardware) or a smaller model. */
+  .text_ai_kernel :
+  {
+    *st_sssa8_ch_nn_mat_mult_deep_conv2d_3x3.o(.text.st_sssa8_ch_nn_mat_mult_deep_conv2d_3x3)
   } >FLASH
 
   /* Constant data goes into FLASH */

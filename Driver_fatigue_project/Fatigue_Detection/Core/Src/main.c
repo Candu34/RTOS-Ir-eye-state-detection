@@ -25,6 +25,7 @@
 #include "ST7735.h"
 #include "ST7735_Image.h"
 #include "OV7725.h"
+#include "EyeInfer.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -34,6 +35,8 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+
+/* Crop geometry (EYE_CROP_*, EYE_CROP_LCD_*) comes from EyeInfer.h. */
 
 /* USER CODE END PD */
 
@@ -606,6 +609,9 @@ void StartImageProcessing(void *argument)
 
   uint8_t alertId = 0x01;
   uint8_t *frame;
+  uint16_t eyeClosedX100;
+  uint32_t eyeMs;
+  bool aiReady;
 
   /* Started here, not in main(), so the scheduler and the queue are both up
      before the first frame interrupt can arrive. */
@@ -617,6 +623,8 @@ void StartImageProcessing(void *argument)
     }
   }
 
+  aiReady = EyeInfer_Init();
+
   /* Infinite loop */
   for(;;)
   {
@@ -627,6 +635,24 @@ void StartImageProcessing(void *argument)
       ST7735_DrawImageFitted(frame,
                              OV7725_GetWidth(), OV7725_GetHeight(),
                              false);
+
+      /* Redrawn every frame: ST7735_DrawImageFitted repaints the whole
+         160x80 screen above, so anything drawn only once would be wiped
+         by the next frame. */
+      ST7735_PrintHex32(0, 72, "CLK ", HAL_RCC_GetSysClockFreq(), COLOR_WHITE, COLOR_BLACK, 1);
+
+      if (!aiReady)
+      {
+        ST7735_DrawStringBig(0, 30, "AI ERR", COLOR_WHITE, COLOR_BLACK, 1);
+      }
+      else if (EyeInfer_Run(frame, &eyeClosedX100, &eyeMs))
+      {
+        ST7735_DrawRectOutline(EYE_CROP_LCD_X, EYE_CROP_LCD_Y,
+                               EYE_CROP_W, EYE_CROP_H, COLOR_GREEN);
+        ST7735_PrintU32(0,  2, "EYE ", eyeClosedX100, 4, COLOR_WHITE, COLOR_BLACK, 1);
+        ST7735_PrintU32(0, 12, "MS  ", eyeMs, 5, COLOR_WHITE, COLOR_BLACK, 1);
+      }
+
       OV7725_ReleaseFrame(frame);
     }
 
