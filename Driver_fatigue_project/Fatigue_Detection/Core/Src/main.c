@@ -25,7 +25,7 @@
 #include "ST7735.h"
 #include "ST7735_Image.h"
 #include "OV7725.h"
-#include "EyeInfer.h"
+#include "BehaviorInfer.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -36,7 +36,50 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
-/* Crop geometry (EYE_CROP_*, EYE_CROP_LCD_*) comes from EyeInfer.h. */
+/* Alert policy -------------------------------------------------------------
+   The model is 4-class; "unsafe" means it is not confident the driver is
+   driving safely.  The threshold is on P(SAFE) rather than on argmax, so a
+   split vote between two alarm classes still alarms.
+
+   UNSAFE_HOLD_FRAMES debounces it.  Per-frame argmax flickers and a strobing
+   LED is unreadable.  This is a placeholder for the duration-based decision
+   layer, not a substitute for it: a real dwell threshold has to be derived
+   from measured FPS. */
+#define UNSAFE_SAFE_PCT    15U  /* a frame counts as not-safe below this P(SAFE) */
+
+/* Dwell before alarming, per predicted class, in MILLISECONDS.
+ *
+ * Frames were the wrong unit: at 64 MHz a 5-frame debounce was about half a
+ * second, and at 480 MHz the same 5 frames are ~65 ms. Time does not drift with
+ * the clock or the frame rate.
+ *
+ * Per class, because the classes differ in what a normal duration is. Checking
+ * a blind spot is a second or two of TURNING and is correct driving; two
+ * seconds of TEXTING is not. Index by the argmax class. SAFE never alarms. */
+static const uint16_t g_dwellMs[BEHAVIOR_N_CLASSES] = {
+  0U,      /* SAFE    */
+  1200U,   /* TALKING */
+  1200U,   /* TEXTING */
+  2500U    /* TURNING - deliberately the most tolerant */
+};
+
+#define SAFE_CLEAR_MS     500U  /* sustained safe for this long clears the alarm */
+
+/* Decision window. The displayed state and the alarm both come from the MEAN
+   probability over the last WINDOW_MS, not from the newest frame.  Averaging
+   the probability vector rather than voting on argmax keeps the confidence
+   information: two uncertain TEXTING frames should not outweigh one confident
+   SAFE frame.  Bounded by time first, capacity second - WINDOW_CAP only caps
+   memory if the frame rate is higher than expected. */
+#define WINDOW_MS        1000U
+#define WINDOW_CAP        128U
+
+#define ALERT_MSG_SAFE    0x00U
+#define ALERT_MSG_UNSAFE  0x01U
+
+/* Model-input blit position (CLAUDE.md section 8). 96+64 = 160, 8+64 = 72. */
+#define BLIT_X            96U
+#define BLIT_Y             8U
 
 /* USER CODE END PD */
 
@@ -109,6 +152,66 @@ void StartReactionTask(void *argument);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+/* ---- decision window ---------------------------------------------------- */
+
+typedef struct {
+  uint32_t t;
+  uint8_t  p[BEHAVIOR_N_CLASSES];
+} WinSample;
+
+static WinSample s_win[WINDOW_CAP];
+static uint16_t  s_winHead;
+static uint16_t  s_winCount;
+static uint32_t  s_winSum[BEHAVIOR_N_CLASSES];
+
+static void Window_Push(uint32_t now, const uint8_t *p)
+{
+  uint32_t i;
+
+  while (s_winCount > 0U)
+  {
+    uint16_t tail = (uint16_t)((s_winHead + WINDOW_CAP - s_winCount) % WINDOW_CAP);
+    bool expired = ((now - s_win[tail].t) > WINDOW_MS);
+
+    if (!expired && (s_winCount < WINDOW_CAP))
+    {
+      break;
+    }
+    for (i = 0U; i < BEHAVIOR_N_CLASSES; i++)
+    {
+      s_winSum[i] -= s_win[tail].p[i];
+    }
+    s_winCount--;
+  }
+
+  s_win[s_winHead].t = now;
+  for (i = 0U; i < BEHAVIOR_N_CLASSES; i++)
+  {
+    s_win[s_winHead].p[i] = p[i];
+    s_winSum[i] += p[i];
+  }
+  s_winHead = (uint16_t)((s_winHead + 1U) % WINDOW_CAP);
+  s_winCount++;
+}
+
+/** @brief Mean probability over the window into meanPct[]; returns the winner. */
+static uint8_t Window_Mean(uint8_t *meanPct)
+{
+  uint16_t n = (s_winCount > 0U) ? s_winCount : 1U;
+  uint8_t best = 0U;
+  uint32_t i;
+
+  for (i = 0U; i < BEHAVIOR_N_CLASSES; i++)
+  {
+    meanPct[i] = (uint8_t)(s_winSum[i] / n);
+    if (s_winSum[i] > s_winSum[best])
+    {
+      best = (uint8_t)i;
+    }
+  }
+  return best;
+}
 
 static void Camera_FrameReady(uint8_t *frame, uint32_t bytes)
 {
@@ -306,7 +409,7 @@ void SystemClock_Config(void)
 
   /** Configure the main internal regulator output voltage
   */
-  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE3);
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE0);
 
   while(!__HAL_PWR_GET_FLAG(PWR_FLAG_VOSRDY)) {}
 
@@ -316,7 +419,16 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   RCC_OscInitStruct.HSIState = RCC_HSI_DIV1;
   RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+  RCC_OscInitStruct.PLL.PLLM = 16;
+  RCC_OscInitStruct.PLL.PLLN = 240;
+  RCC_OscInitStruct.PLL.PLLP = 2;
+  RCC_OscInitStruct.PLL.PLLQ = 2;
+  RCC_OscInitStruct.PLL.PLLR = 2;
+  RCC_OscInitStruct.PLL.PLLRGE = RCC_PLL1VCIRANGE_2;
+  RCC_OscInitStruct.PLL.PLLVCOSEL = RCC_PLL1VCOWIDE;
+  RCC_OscInitStruct.PLL.PLLFRACN = 0;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
@@ -327,15 +439,15 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2
                               |RCC_CLOCKTYPE_D3PCLK1|RCC_CLOCKTYPE_D1PCLK1;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.SYSCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.AHBCLKDivider = RCC_HCLK_DIV1;
-  RCC_ClkInitStruct.APB3CLKDivider = RCC_APB3_DIV1;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_HCLK_DIV2;
+  RCC_ClkInitStruct.APB3CLKDivider = RCC_APB3_DIV2;
   RCC_ClkInitStruct.APB1CLKDivider = RCC_APB1_DIV2;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_APB2_DIV2;
-  RCC_ClkInitStruct.APB4CLKDivider = RCC_APB4_DIV1;
+  RCC_ClkInitStruct.APB4CLKDivider = RCC_APB4_DIV2;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4) != HAL_OK)
   {
     Error_Handler();
   }
@@ -395,7 +507,7 @@ static void MX_I2C1_Init(void)
 
   /* USER CODE END I2C1_Init 1 */
   hi2c1.Instance = I2C1;
-  hi2c1.Init.Timing = 0x00707CBB;
+  hi2c1.Init.Timing = 0x307075B1;
   hi2c1.Init.OwnAddress1 = 0;
   hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
   hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
@@ -450,7 +562,7 @@ static void MX_SPI4_Init(void)
   hspi4.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi4.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi4.Init.NSS = SPI_NSS_SOFT;
-  hspi4.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_4;
+  hspi4.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8;
   hspi4.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi4.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi4.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
@@ -607,11 +719,15 @@ void StartImageProcessing(void *argument)
 {
   /* USER CODE BEGIN StartImageProcessing */
 
-  uint8_t alertId = 0x01;
+  uint8_t alertId = ALERT_MSG_UNSAFE;
   uint8_t *frame;
-  uint16_t eyeClosedX100;
-  uint32_t eyeMs;
+  BehaviorResult res;
   bool aiReady;
+  bool unsafeState = false;
+  uint8_t runClass = BEHAVIOR_SAFE;   /* class currently being held */
+  uint32_t runStart = 0U;             /* HAL tick when that run began */
+  uint8_t winMean[BEHAVIOR_N_CLASSES];
+  uint8_t winTop;
 
   /* Started here, not in main(), so the scheduler and the queue are both up
      before the first frame interrupt can arrive. */
@@ -623,7 +739,7 @@ void StartImageProcessing(void *argument)
     }
   }
 
-  aiReady = EyeInfer_Init();
+  aiReady = BehaviorInfer_Init();
 
   /* Infinite loop */
   for(;;)
@@ -645,18 +761,76 @@ void StartImageProcessing(void *argument)
       {
         ST7735_DrawStringBig(0, 30, "AI ERR", COLOR_WHITE, COLOR_BLACK, 1);
       }
-      else if (EyeInfer_Run(frame, &eyeClosedX100, &eyeMs))
+      else if (BehaviorInfer_Run(frame, &res))
       {
-        ST7735_DrawRectOutline(EYE_CROP_LCD_X, EYE_CROP_LCD_Y,
-                               EYE_CROP_W, EYE_CROP_H, COLOR_GREEN);
-        ST7735_PrintU32(0,  2, "EYE ", eyeClosedX100, 4, COLOR_WHITE, COLOR_BLACK, 1);
-        ST7735_PrintU32(0, 12, "MS  ", eyeMs, 5, COLOR_WHITE, COLOR_BLACK, 1);
+        uint32_t now = HAL_GetTick();
+        uint32_t held;
+        bool frameUnsafe;
+        uint8_t frameClass;
+
+        /* Everything below decides on the window, not on this single frame. */
+        Window_Push(now, res.prob);
+        winTop = Window_Mean(winMean);
+
+        /* Both conditions: the window winner is an alarm class AND the mean
+           P(SAFE) is low. Either alone alarms too eagerly. */
+        frameUnsafe = (winTop != BEHAVIOR_SAFE)
+                   && (winMean[BEHAVIOR_SAFE] < UNSAFE_SAFE_PCT);
+        frameClass = frameUnsafe ? winTop : (uint8_t)BEHAVIOR_SAFE;
+
+        /* Any change of held class restarts the clock, so glancing from
+           TEXTING to TURNING does not accumulate toward one alarm. */
+        if (frameClass != runClass)
+        {
+          runClass = frameClass;
+          runStart = now;
+        }
+        held = now - runStart;
+
+        /* The 64x64 the model actually saw. Compare it against a training
+           image before trusting any of the numbers to its left. */
+        BehaviorInfer_BlitInput(BLIT_X, BLIT_Y);
+
+        /* Window figures, not the instantaneous frame - this is the state. */
+        ST7735_DrawStringBig(0,  2, BehaviorInfer_Label(winTop),
+                             COLOR_WHITE, COLOR_BLACK, 1);
+        ST7735_PrintU32(0, 12, "CONF", winMean[winTop],        3, COLOR_WHITE, COLOR_BLACK, 1);
+        ST7735_PrintU32(0, 22, "SAFE", winMean[BEHAVIOR_SAFE], 3, COLOR_WHITE, COLOR_BLACK, 1);
+        ST7735_PrintU32(0, 32, "MS  ", res.ms,                 4, COLOR_WHITE, COLOR_BLACK, 1);
+        ST7735_DrawStringBig(0, 42, unsafeState ? "ALARM" : "OK",
+                             COLOR_WHITE, COLOR_BLACK, 1);
+        /* How long the current class has been held, in ms. Read this while
+           turning: it is how long your real head-checks last, and therefore
+           what g_dwellMs[BEHAVIOR_TURNING] has to clear. */
+        ST7735_PrintU32(0, 52, "HOLD", held, 4, COLOR_WHITE, COLOR_BLACK, 1);
+        /* Samples inside a 1000 ms window is the measured frame rate, free. */
+        ST7735_PrintU32(0, 62, "FPS ", s_winCount, 3, COLOR_WHITE, COLOR_BLACK, 1);
+
+        /* Post on transition only: the queue holds 8 and reactionTask polls at
+           100 ms, so one message per frame would overflow it within a second. */
+        if (runClass != BEHAVIOR_SAFE)
+        {
+          if (!unsafeState && (held >= (uint32_t)g_dwellMs[runClass]))
+          {
+            unsafeState = true;
+            alertId = ALERT_MSG_UNSAFE;
+            osMessageQueuePut(CommunicationQueueHandle, &alertId, 0, 0);
+          }
+        }
+        else if (unsafeState && (held >= SAFE_CLEAR_MS))
+        {
+          unsafeState = false;
+          alertId = ALERT_MSG_SAFE;
+          osMessageQueuePut(CommunicationQueueHandle, &alertId, 0, 0);
+        }
       }
 
       OV7725_ReleaseFrame(frame);
     }
 
+    /* Manual LED test: forces the alarm path without waiting for the model. */
     if (Button_RisingEdge_PC13()) {
+      alertId = ALERT_MSG_UNSAFE;
       osMessageQueuePut(CommunicationQueueHandle, &alertId, 0, 0);
     }
   }
@@ -675,25 +849,38 @@ void StartReactionTask(void *argument)
   /* USER CODE BEGIN StartReactionTask */
   /* Infinite loop */
   uint8_t receivedAlertId;
+  bool unsafe = false;
+  uint8_t beat = 0U;
 
+  /* PE3 carries three distinguishable states, so a dead board still reads as
+     dead (CLAUDE.md section 8):
+        500 ms blink - alive, driver safe
+        solid on     - alarm
+        fast blink   - Error_Handler
+     If PE3 is active-low on this board, swap SET and RESET below. */
 for (;;)
 {
-    
-
-    if (osMessageQueueGet(CommunicationQueueHandle, &receivedAlertId, NULL, 0) == osOK)
+    /* Blocking wait with a 100 ms timeout: responsive to the alarm, and the
+       counter below still yields a clean 500 ms heartbeat. Never osDelay()
+       while holding the alarm - that would stall the queue. */
+    if (osMessageQueueGet(CommunicationQueueHandle, &receivedAlertId, NULL, 100U) == osOK)
     {
-        if (receivedAlertId == 0x01){
-            HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_SET);
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_2, GPIO_PIN_RESET);
-            osDelay(2000);
-        }
+        if (receivedAlertId == ALERT_MSG_UNSAFE)    { unsafe = true;  }
+        else if (receivedAlertId == ALERT_MSG_SAFE) { unsafe = false; }
     }
 
-    // heartbeat: proves this task is alive
-    HAL_GPIO_TogglePin(GPIOE, GPIO_PIN_3);
-    HAL_GPIO_WritePin(GPIOD, GPIO_PIN_1, GPIO_PIN_SET);
-    HAL_GPIO_WritePin(GPIOD, GPIO_PIN_2, GPIO_PIN_RESET);
-    osDelay(500);
+    if (unsafe)
+    {
+        HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_2, GPIO_PIN_RESET);
+    }
+    else
+    {
+        // heartbeat: proves this task is alive
+        if (++beat >= 5U) { beat = 0U; HAL_GPIO_TogglePin(GPIOE, GPIO_PIN_3); }
+        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_1, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(GPIOD, GPIO_PIN_2, GPIO_PIN_RESET);
+    }
 }
   /* USER CODE END StartReactionTask */
 }
@@ -756,10 +943,18 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
+  /* Direct register writes, no HAL: this can fire from SystemClock_Config,
+     before HAL_Init and before MX_GPIO_Init, so nothing else is set up yet.
+     A fast blink here is distinguishable from reactionTask's 500 ms heartbeat
+     and from the solid-on alarm - without it a hang in here is indistinguishable
+     from a board that never booted (CLAUDE.md section 8). */
+  RCC->AHB4ENR |= RCC_AHB4ENR_GPIOEEN;
+  GPIOE->MODER = (GPIOE->MODER & ~(3U << 6)) | (1U << 6);
   __disable_irq();
   while (1)
   {
+    GPIOE->ODR ^= (1U << 3);
+    for (volatile uint32_t i = 0; i < 200000; i++) { }
   }
   /* USER CODE END Error_Handler_Debug */
 }

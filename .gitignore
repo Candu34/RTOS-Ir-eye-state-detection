@@ -3,9 +3,7 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
-.Driver_fatigue_project\.metadata
 
-.Driver_fatigue_project\Fatigue_Detection\CLAUDE.md
 
 # Build output
 Debug/
@@ -34,3 +32,11 @@ Driver_fatigue_project/.metadata/
 # ===== OS junk =====
 .DS_Store
 Thumbs.db
+
+# ===== Datasets and derived arrays (regenerate with prepare_behavior.py) =====
+Fatigue_detection_model/Multi-Class Driver Behavior Image Dataset/
+Fatigue_detection_model/inanttention_dataset/
+*.npy
+
+# ===== Project notes =====
+Driver_fatigue_project/Fatigue_Detection/CLAUDE.md
