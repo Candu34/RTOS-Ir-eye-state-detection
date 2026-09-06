@@ -81,6 +81,17 @@ static const uint16_t g_dwellMs[BEHAVIOR_N_CLASSES] = {
 #define BLIT_X            96U
 #define BLIT_Y             8U
 
+/* Auto-cycling diagnostics screen: min/avg/max inference time, effective
+   frame rate and dropped-frame count, for report measurements. No UART and
+   no debugger on this board, so the LCD is the only way to read them back.
+   Set to 0 to strike this back to today's always-normal-view behavior. */
+#define SHOW_DIAGNOSTICS   1
+
+#if SHOW_DIAGNOSTICS
+#define DIAG_CYCLE_MS     15000U   /* full period */
+#define DIAG_STATS_MS      5000U   /* portion of the period on the stats screen */
+#endif
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -195,7 +206,6 @@ static void Window_Push(uint32_t now, const uint8_t *p)
   s_winCount++;
 }
 
-/** @brief Mean probability over the window into meanPct[]; returns the winner. */
 static uint8_t Window_Mean(uint8_t *meanPct)
 {
   uint16_t n = (s_winCount > 0U) ? s_winCount : 1U;
@@ -240,7 +250,7 @@ static uint8_t Button_RisingEdge_PC13(void)
     lastStable = now;
     lastTick = t;
 
-    if (now == 1)  // rising edge: 0 -> 1
+    if (now == 1)  
       return 1;
   }
 
@@ -729,8 +739,16 @@ void StartImageProcessing(void *argument)
   uint8_t winMean[BEHAVIOR_N_CLASSES];
   uint8_t winTop;
 
-  /* Started here, not in main(), so the scheduler and the queue are both up
-     before the first frame interrupt can arrive. */
+#if SHOW_DIAGNOSTICS
+  uint32_t statMinMs          = 0xFFFFFFFFU;
+  uint32_t statMaxMs          = 0U;
+  uint32_t statSumMs          = 0U;
+  uint32_t statCount          = 0U;
+  uint32_t statFirstFrameTick = 0U;
+  bool     statHaveFirstFrame = false;
+  bool     statShowingStats   = false; 
+#endif
+
   if (cam_status == OV7725_OK)
   {
     if (OV7725_StartContinuous(Camera_FrameReady) != OV7725_OK)
@@ -741,21 +759,31 @@ void StartImageProcessing(void *argument)
 
   aiReady = BehaviorInfer_Init();
 
-  /* Infinite loop */
   for(;;)
-  {
-    /* Bounded wait rather than osWaitForever: the button must still be polled
-       if the camera ever stops delivering. Same cadence as the old osDelay(30). */
+  {/
     if (osMessageQueueGet(frameQueueHandle, &frame, NULL, 30U) == osOK)
     {
-      ST7735_DrawImageFitted(frame,
-                             OV7725_GetWidth(), OV7725_GetHeight(),
-                             false);
+#if SHOW_DIAGNOSTICS
+      uint32_t diagNow = HAL_GetTick();
+      bool diagShowStats = (diagNow % DIAG_CYCLE_MS) < DIAG_STATS_MS;
 
-      /* Redrawn every frame: ST7735_DrawImageFitted repaints the whole
-         160x80 screen above, so anything drawn only once would be wiped
-         by the next frame. */
-      ST7735_PrintHex32(0, 72, "CLK ", HAL_RCC_GetSysClockFreq(), COLOR_WHITE, COLOR_BLACK, 1);
+      if (diagShowStats && !statShowingStats)
+      {
+        ST7735_FillScreenFast(COLOR_BLACK);   /* once on entry, not every frame */
+      }
+      statShowingStats = diagShowStats;
+
+      if (!diagShowStats)
+      {
+#endif
+        ST7735_DrawImageFitted(frame,
+                               OV7725_GetWidth(), OV7725_GetHeight(),
+                               false);
+
+        ST7735_PrintHex32(0, 72, "CLK ", HAL_RCC_GetSysClockFreq(), COLOR_WHITE, COLOR_BLACK, 1);
+#if SHOW_DIAGNOSTICS
+      }
+#endif
 
       if (!aiReady)
       {
@@ -768,18 +796,25 @@ void StartImageProcessing(void *argument)
         bool frameUnsafe;
         uint8_t frameClass;
 
-        /* Everything below decides on the window, not on this single frame. */
+#if SHOW_DIAGNOSTICS
+        if (!statHaveFirstFrame)
+        {
+          statFirstFrameTick = now;
+          statHaveFirstFrame = true;
+        }
+        if (res.ms < statMinMs) { statMinMs = res.ms; }
+        if (res.ms > statMaxMs) { statMaxMs = res.ms; }
+        statSumMs += res.ms;
+        statCount++;
+#endif
+
         Window_Push(now, res.prob);
         winTop = Window_Mean(winMean);
 
-        /* Both conditions: the window winner is an alarm class AND the mean
-           P(SAFE) is low. Either alone alarms too eagerly. */
         frameUnsafe = (winTop != BEHAVIOR_SAFE)
                    && (winMean[BEHAVIOR_SAFE] < UNSAFE_SAFE_PCT);
         frameClass = frameUnsafe ? winTop : (uint8_t)BEHAVIOR_SAFE;
 
-        /* Any change of held class restarts the clock, so glancing from
-           TEXTING to TURNING does not accumulate toward one alarm. */
         if (frameClass != runClass)
         {
           runClass = frameClass;
@@ -787,27 +822,38 @@ void StartImageProcessing(void *argument)
         }
         held = now - runStart;
 
-        /* The 64x64 the model actually saw. Compare it against a training
-           image before trusting any of the numbers to its left. */
-        BehaviorInfer_BlitInput(BLIT_X, BLIT_Y);
+#if SHOW_DIAGNOSTICS
+        if (!diagShowStats)
+        {
+#endif
+          ST7735_DrawStringBig(0,  2, BehaviorInfer_Label(winTop),
+                               COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 12, "CONF", winMean[winTop],        3, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 22, "SAFE", winMean[BEHAVIOR_SAFE], 3, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 32, "MS  ", res.ms,                 4, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_DrawStringBig(0, 42, unsafeState ? "ALARM" : "OK",
+                               COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 52, "HOLD", held, 4, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 62, "FPS ", s_winCount, 3, COLOR_WHITE, COLOR_BLACK, 1);
+#if SHOW_DIAGNOSTICS
+        }
+        else
+        {
+          uint32_t statMeanMs   = (statSumMs + (statCount / 2U)) / statCount;
+          uint32_t statElapsedS = (diagNow - statFirstFrameTick) / 1000U;
 
-        /* Window figures, not the instantaneous frame - this is the state. */
-        ST7735_DrawStringBig(0,  2, BehaviorInfer_Label(winTop),
-                             COLOR_WHITE, COLOR_BLACK, 1);
-        ST7735_PrintU32(0, 12, "CONF", winMean[winTop],        3, COLOR_WHITE, COLOR_BLACK, 1);
-        ST7735_PrintU32(0, 22, "SAFE", winMean[BEHAVIOR_SAFE], 3, COLOR_WHITE, COLOR_BLACK, 1);
-        ST7735_PrintU32(0, 32, "MS  ", res.ms,                 4, COLOR_WHITE, COLOR_BLACK, 1);
-        ST7735_DrawStringBig(0, 42, unsafeState ? "ALARM" : "OK",
-                             COLOR_WHITE, COLOR_BLACK, 1);
-        /* How long the current class has been held, in ms. Read this while
-           turning: it is how long your real head-checks last, and therefore
-           what g_dwellMs[BEHAVIOR_TURNING] has to clear. */
-        ST7735_PrintU32(0, 52, "HOLD", held, 4, COLOR_WHITE, COLOR_BLACK, 1);
-        /* Samples inside a 1000 ms window is the measured frame rate, free. */
-        ST7735_PrintU32(0, 62, "FPS ", s_winCount, 3, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0,  2, "MIN ", statMinMs,    4, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 12, "AVG ", statMeanMs,   4, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 22, "MAX ", statMaxMs,    4, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 32, "CNT ", statCount,    5, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 42, "SEC ", statElapsedS, 5, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 52, "DROP", OV7725_GetDroppedFrames(), 4, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_PrintU32(0, 62, "ERR ", OV7725_GetErrorCount(),    4, COLOR_WHITE, COLOR_BLACK, 1);
+          ST7735_DrawStringBig(0, 72, unsafeState ? "ALARM" : "OK",
+                               COLOR_WHITE, COLOR_BLACK, 1);
+        }
+#endif
 
-        /* Post on transition only: the queue holds 8 and reactionTask polls at
-           100 ms, so one message per frame would overflow it within a second. */
         if (runClass != BEHAVIOR_SAFE)
         {
           if (!unsafeState && (held >= (uint32_t)g_dwellMs[runClass]))
@@ -851,18 +897,8 @@ void StartReactionTask(void *argument)
   uint8_t receivedAlertId;
   bool unsafe = false;
   uint8_t beat = 0U;
-
-  /* PE3 carries three distinguishable states, so a dead board still reads as
-     dead (CLAUDE.md section 8):
-        500 ms blink - alive, driver safe
-        solid on     - alarm
-        fast blink   - Error_Handler
-     If PE3 is active-low on this board, swap SET and RESET below. */
 for (;;)
 {
-    /* Blocking wait with a 100 ms timeout: responsive to the alarm, and the
-       counter below still yields a clean 500 ms heartbeat. Never osDelay()
-       while holding the alarm - that would stall the queue. */
     if (osMessageQueueGet(CommunicationQueueHandle, &receivedAlertId, NULL, 100U) == osOK)
     {
         if (receivedAlertId == ALERT_MSG_UNSAFE)    { unsafe = true;  }
@@ -876,7 +912,6 @@ for (;;)
     }
     else
     {
-        // heartbeat: proves this task is alive
         if (++beat >= 5U) { beat = 0U; HAL_GPIO_TogglePin(GPIOE, GPIO_PIN_3); }
         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_1, GPIO_PIN_SET);
         HAL_GPIO_WritePin(GPIOD, GPIO_PIN_2, GPIO_PIN_RESET);
